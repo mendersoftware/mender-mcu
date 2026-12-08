@@ -17,14 +17,13 @@
  * limitations under the License.
  */
 
+#include <errno.h>
+#include <pthread.h>
+#include <string.h>
 #include <unistd.h>
 #include "alloc.h"
 #include "log.h"
 #include "storage.h"
-
-#ifdef CONFIG_MENDER_DEPLOYMENT_LOGS
-#error Deployment logs not implemented on POSIX (MEN-8258)
-#endif /* CONFIG_MENDER_DEPLOYMENT_LOGS */
 
 /**
  * @brief Default storage path (working directory)
@@ -41,11 +40,48 @@
 #define MENDER_STORAGE_NVS_DEPLOYMENT_DATA CONFIG_MENDER_STORAGE_PATH "deployment-data.json"
 #define MENDER_STORAGE_NVS_PROVIDES        CONFIG_MENDER_STORAGE_PATH "provides.txt"
 #define MENDER_STORAGE_NVS_ARTICACT_NAME   CONFIG_MENDER_STORAGE_PATH "artifact_name.txt"
+#define MENDER_STORAGE_DEPLOYMENT_LOGS     CONFIG_MENDER_STORAGE_PATH "deployment-logs.txt"
+
+#ifdef CONFIG_MENDER_DEPLOYMENT_LOGS
+/**
+ * @brief Maximum length of a stored deployment log message (excluding the terminating '\0')
+ * @note Same limit as the other platform backends; longer messages are truncated.
+ */
+#define DEPL_LOGS_MAX_MSG_LEN 255
+
+/**
+ * @brief Mutex serializing access to the deployment logs file
+ * @note Deployment log messages can be appended from any thread logging a warning or an error.
+ *       The mutex is recursive because the visitor called by mender_storage_deployment_log_walk()
+ *       can itself log an error, which appends to the deployment logs from the same thread.
+ */
+static pthread_mutex_t depl_logs_mutex;
+static bool            depl_logs_mutex_initialized = false;
+#endif /* CONFIG_MENDER_DEPLOYMENT_LOGS */
 
 mender_err_t
 mender_storage_init(void) {
 
-    /* Nothing to do */
+#ifdef CONFIG_MENDER_DEPLOYMENT_LOGS
+    if (!depl_logs_mutex_initialized) {
+        pthread_mutexattr_t attr;
+        if (0 != pthread_mutexattr_init(&attr)) {
+            mender_log_error("Unable to initialize deployment logs mutex attributes");
+            return MENDER_FAIL;
+        }
+        int result = pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+        if (0 == result) {
+            result = pthread_mutex_init(&depl_logs_mutex, &attr);
+        }
+        pthread_mutexattr_destroy(&attr);
+        if (0 != result) {
+            mender_log_error("Unable to initialize deployment logs mutex");
+            return MENDER_FAIL;
+        }
+        depl_logs_mutex_initialized = true;
+    }
+#endif /* CONFIG_MENDER_DEPLOYMENT_LOGS */
+
     return MENDER_OK;
 }
 
@@ -188,6 +224,125 @@ mender_storage_delete_deployment_data(void) {
     return MENDER_OK;
 }
 
+#ifdef CONFIG_MENDER_DEPLOYMENT_LOGS
+/*
+ * Deployment logs are stored in a file as a sequence of records, each record being
+ * a message terminated by '\0'. Messages are truncated to DEPL_LOGS_MAX_MSG_LEN
+ * characters when appended. There is no limit on the size of the file, it is
+ * deleted by mender_storage_deployment_log_clear(). All access to the file is
+ * serialized by depl_logs_mutex.
+ */
+
+mender_err_t
+mender_storage_deployment_log_append(const char *msg, size_t msg_size) {
+    assert(NULL != msg);
+    assert(depl_logs_mutex_initialized);
+
+    /* msg_size counts the terminating '\0', mirroring the other platform backends. */
+    const size_t len = (msg_size > 0) ? strnlen(msg, MIN(msg_size - 1, (size_t)DEPL_LOGS_MAX_MSG_LEN)) : 0;
+
+    if (0 != pthread_mutex_lock(&depl_logs_mutex)) {
+        mender_log_error("Unable to lock deployment logs mutex");
+        return MENDER_FAIL;
+    }
+
+    mender_err_t ret = MENDER_OK;
+    FILE        *f   = fopen(MENDER_STORAGE_DEPLOYMENT_LOGS, "ab");
+    if (NULL == f) {
+        mender_log_error("Unable to open file %s for writing: %s", MENDER_STORAGE_DEPLOYMENT_LOGS, strerror(errno));
+        ret = MENDER_FAIL;
+        goto END;
+    }
+    if (((len > 0) && (len != fwrite(msg, sizeof(char), len, f))) || (EOF == fputc('\0', f))) {
+        mender_log_error("Unable to write deployment log message to file %s: %s", MENDER_STORAGE_DEPLOYMENT_LOGS, strerror(errno));
+        fclose(f);
+        ret = MENDER_FAIL;
+        goto END;
+    }
+    if (0 != fclose(f)) {
+        mender_log_error("Unable to write deployment log message to file %s: %s", MENDER_STORAGE_DEPLOYMENT_LOGS, strerror(errno));
+        ret = MENDER_FAIL;
+    }
+
+END:
+    pthread_mutex_unlock(&depl_logs_mutex);
+
+    return ret;
+}
+
+mender_err_t
+mender_storage_deployment_log_walk(MenderDeploymentLogVisitor visitor_fn, void *ctx) {
+    assert(NULL != visitor_fn);
+    assert(depl_logs_mutex_initialized);
+
+    if (0 != pthread_mutex_lock(&depl_logs_mutex)) {
+        mender_log_error("Unable to lock deployment logs mutex");
+        return MENDER_FAIL;
+    }
+
+    mender_err_t ret = MENDER_OK;
+    FILE        *f   = fopen(MENDER_STORAGE_DEPLOYMENT_LOGS, "r");
+    if (NULL == f) {
+        if (ENOENT != errno) {
+            mender_log_error("Unable to open file %s for reading: %s", MENDER_STORAGE_DEPLOYMENT_LOGS, strerror(errno));
+            ret = MENDER_FAIL;
+        }
+        /* else no deployment logs stored */
+        goto END;
+    }
+
+    /* Room for the message and the terminating '\0' */
+    char   msg[DEPL_LOGS_MAX_MSG_LEN + 1];
+    size_t len = 0;
+    int    c;
+    while (EOF != (c = fgetc(f))) {
+        if ('\0' == c) {
+            msg[len] = '\0';
+            visitor_fn(msg, ctx);
+            len = 0;
+        } else if (len < DEPL_LOGS_MAX_MSG_LEN) {
+            msg[len++] = (char)c;
+        }
+        /* else record longer than expected (not written by us), drop the excess */
+    }
+
+    if (ferror(f)) {
+        mender_log_error("Unable to read deployment logs from file %s: %s", MENDER_STORAGE_DEPLOYMENT_LOGS, strerror(errno));
+        ret = MENDER_FAIL;
+    } else if (len > 0) {
+        /* Unterminated record at the end of the file (interrupted write), report it regardless */
+        msg[len] = '\0';
+        visitor_fn(msg, ctx);
+    }
+    fclose(f);
+
+END:
+    pthread_mutex_unlock(&depl_logs_mutex);
+
+    return ret;
+}
+
+mender_err_t
+mender_storage_deployment_log_clear(void) {
+    assert(depl_logs_mutex_initialized);
+
+    if (0 != pthread_mutex_lock(&depl_logs_mutex)) {
+        mender_log_error("Unable to lock deployment logs mutex");
+        return MENDER_FAIL;
+    }
+
+    mender_err_t ret = MENDER_OK;
+    if ((0 != unlink(MENDER_STORAGE_DEPLOYMENT_LOGS)) && (ENOENT != errno)) {
+        mender_log_error("Unable to delete deployment logs file %s: %s", MENDER_STORAGE_DEPLOYMENT_LOGS, strerror(errno));
+        ret = MENDER_FAIL;
+    }
+
+    pthread_mutex_unlock(&depl_logs_mutex);
+
+    return ret;
+}
+#endif /* CONFIG_MENDER_DEPLOYMENT_LOGS */
+
 #ifdef CONFIG_MENDER_FULL_PARSE_ARTIFACT
 #ifdef CONFIG_MENDER_PROVIDES_DEPENDS
 
@@ -285,6 +440,12 @@ mender_storage_get_artifact_name(const char **artifact_name) {
 mender_err_t
 mender_storage_exit(void) {
 
-    /* Nothing to do */
+#ifdef CONFIG_MENDER_DEPLOYMENT_LOGS
+    if (depl_logs_mutex_initialized) {
+        pthread_mutex_destroy(&depl_logs_mutex);
+        depl_logs_mutex_initialized = false;
+    }
+#endif /* CONFIG_MENDER_DEPLOYMENT_LOGS */
+
     return MENDER_OK;
 }

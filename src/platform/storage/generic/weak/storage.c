@@ -60,7 +60,7 @@ mender_storage_delete_authentication_keys(void) {
 }
 
 MENDER_FUNC_WEAK mender_err_t
-mender_storage_set_deployment_data(char *deployment_data) {
+mender_storage_set_deployment_data(const char *deployment_data) {
 
     (void)deployment_data;
 

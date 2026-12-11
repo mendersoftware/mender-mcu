@@ -55,6 +55,13 @@
 #endif /* CONFIG_MENDER_SERVER_TENANT_TOKEN */
 
 /**
+ * @brief Default secondary tenant token
+ */
+#ifndef CONFIG_MENDER_SECONDARY_SERVER_TENANT_TOKEN
+#define CONFIG_MENDER_SECONDARY_SERVER_TENANT_TOKEN NULL
+#endif /* CONFIG_MENDER_SECONDARY_SERVER_TENANT_TOKEN */
+
+/**
  * @brief Default device tier
  */
 #ifndef CONFIG_MENDER_DEVICE_TIER
@@ -323,24 +330,6 @@ mender_client_init(mender_client_config_t *config, mender_client_callbacks_t *ca
         goto END;
     }
 
-#ifndef CONFIG_MENDER_SECONDARY_SERVER_HOST_DISABLE
-    if ((NULL != config->secondary_host) && (strlen(config->secondary_host) > 0)) {
-        mender_client_config.secondary_host = config->secondary_host;
-    } else {
-        mender_client_config.secondary_host = CONFIG_MENDER_SECONDARY_SERVER_HOST;
-    }
-    if ((NULL == mender_client_config.secondary_host) || (0 == strlen(mender_client_config.secondary_host))) {
-        mender_log_error("Invalid server secondary_host configuration, can't be null or empty");
-        ret = MENDER_FAIL;
-        goto END;
-    }
-    if ('/' == mender_client_config.secondary_host[strlen(mender_client_config.secondary_host) - 1]) {
-        mender_log_error("Invalid server secondary_host configuration, trailing '/' is not allowed");
-        ret = MENDER_FAIL;
-        goto END;
-    }
-#endif /* !CONFIG_MENDER_SECONDARY_SERVER_HOST_DISABLE */
-
     if ((NULL != config->tenant_token) && (strlen(config->tenant_token) > 0)) {
         mender_client_config.tenant_token = config->tenant_token;
     } else {
@@ -379,6 +368,34 @@ mender_client_init(mender_client_config_t *config, mender_client_callbacks_t *ca
     }
     mender_client_config.recommissioning = config->recommissioning;
 
+#ifndef CONFIG_MENDER_SECONDARY_SERVER_HOST_DISABLE
+    /* Secondary/fallback server; must come after the primary settings are resolved */
+    if ((NULL != config->secondary_host) && (strlen(config->secondary_host) > 0)) {
+        mender_client_config.secondary_host = config->secondary_host;
+    } else {
+        mender_client_config.secondary_host = CONFIG_MENDER_SECONDARY_SERVER_HOST;
+    }
+    if ((NULL == mender_client_config.secondary_host) || (0 == strlen(mender_client_config.secondary_host))) {
+        mender_log_error("Invalid server secondary_host configuration, can't be null or empty");
+        ret = MENDER_FAIL;
+        goto END;
+    }
+    if ('/' == mender_client_config.secondary_host[strlen(mender_client_config.secondary_host) - 1]) {
+        mender_log_error("Invalid server secondary_host configuration, trailing '/' is not allowed");
+        ret = MENDER_FAIL;
+        goto END;
+    }
+    if ((NULL != config->secondary_tenant_token) && (strlen(config->secondary_tenant_token) > 0)) {
+        mender_client_config.secondary_tenant_token = config->secondary_tenant_token;
+    } else {
+        mender_client_config.secondary_tenant_token = CONFIG_MENDER_SECONDARY_SERVER_TENANT_TOKEN;
+    }
+    if ((NULL == mender_client_config.secondary_tenant_token) || (0 == strlen(mender_client_config.secondary_tenant_token))) {
+        /* Fall back to the primary tenant token */
+        mender_client_config.secondary_tenant_token = mender_client_config.tenant_token;
+    }
+#endif /* !CONFIG_MENDER_SECONDARY_SERVER_HOST_DISABLE */
+
     /* Save callbacks */
     memcpy(&mender_client_callbacks, callbacks, sizeof(mender_client_callbacks_t));
 
@@ -404,7 +421,8 @@ mender_client_init(mender_client_config_t *config, mender_client_callbacks_t *ca
         .device_type = mender_client_config.device_type,
         .host        = mender_client_config.host,
 #ifndef CONFIG_MENDER_SECONDARY_SERVER_HOST_DISABLE
-        .secondary_host = mender_client_config.secondary_host,
+        .secondary_host         = mender_client_config.secondary_host,
+        .secondary_tenant_token = mender_client_config.secondary_tenant_token,
 #endif
         .tenant_token = mender_client_config.tenant_token,
         .device_tier  = mender_client_config.device_tier,
@@ -584,6 +602,10 @@ mender_client_exit(void) {
     mender_client_config.host                 = NULL;
     mender_client_config.tenant_token         = NULL;
     mender_client_config.update_poll_interval = 0;
+#ifndef CONFIG_MENDER_SECONDARY_SERVER_HOST_DISABLE
+    mender_client_config.secondary_host         = NULL;
+    mender_client_config.secondary_tenant_token = NULL;
+#endif /* !CONFIG_MENDER_SECONDARY_SERVER_HOST_DISABLE */
     DESTROY_AND_NULL(mender_delete_deployment_data, mender_client_deployment_data);
 
     mender_update_module_unregister_all();

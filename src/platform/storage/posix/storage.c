@@ -155,7 +155,7 @@ mender_storage_delete_authentication_keys(void) {
 }
 
 mender_err_t
-mender_storage_set_deployment_data(char *deployment_data) {
+mender_storage_set_deployment_data(const char *deployment_data) {
     assert(NULL != deployment_data);
     size_t deployment_data_length = strlen(deployment_data);
 

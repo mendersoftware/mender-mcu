@@ -319,25 +319,6 @@ nvs_area_wipe_and_mount(struct nvs_fs *fs, int part_id, const char *reason) {
 
 #ifdef CONFIG_MENDER_STORAGE_DEPLOYMENT_DATA_CRC
 static mender_err_t
-crc_add(char **data, size_t *data_len) {
-
-    assert(NULL != data);
-    assert(NULL != data_len);
-
-    uint32_t crc = crc32_ieee(*data, *data_len);
-    char    *tmp = mender_realloc(*data, *data_len + sizeof(crc));
-    if (NULL == tmp) {
-        mender_log_error("Unable to allocate memory for deployment data");
-        return MENDER_FAIL;
-    }
-    memcpy(tmp + *data_len, &crc, sizeof(crc));
-    *data_len += sizeof(crc);
-    *data = tmp;
-
-    return MENDER_OK;
-}
-
-static mender_err_t
 crc_check(const unsigned char *data, const size_t data_len) {
 
     assert(NULL != data);
@@ -763,21 +744,34 @@ mender_storage_set_deployment_data(char *deployment_data) {
 
     assert(NULL != deployment_data);
 
-    size_t data_len = strlen(deployment_data) + 1;
+    size_t      data_len = strlen(deployment_data) + 1;
+    const char *to_write = deployment_data;
 
 #ifdef CONFIG_MENDER_STORAGE_DEPLOYMENT_DATA_CRC
-    if (MENDER_OK != crc_add(&deployment_data, &data_len)) {
+    uint32_t crc = crc32_ieee(deployment_data, data_len);
+    char    *buf = mender_malloc(data_len + sizeof(crc));
+    if (NULL == buf) {
+        mender_log_error("Unable to allocate memory for deployment data");
         return MENDER_FAIL;
     }
+    memcpy(buf, deployment_data, data_len);
+    memcpy(buf + data_len, &crc, sizeof(crc));
+    data_len += sizeof(crc);
+    to_write = buf;
 #endif /* CONFIG_MENDER_STORAGE_DEPLOYMENT_DATA_CRC */
 
     /* Write deployment data  */
-    if (nvs_write(&mender_storage_nvs_handle, MENDER_STORAGE_NVS_DEPLOYMENT_DATA, deployment_data, data_len) < 0) {
+    mender_err_t ret = MENDER_OK;
+    if (nvs_write(&mender_storage_nvs_handle, MENDER_STORAGE_NVS_DEPLOYMENT_DATA, to_write, data_len) < 0) {
         mender_log_error("Unable to write deployment data");
-        return MENDER_FAIL;
+        ret = MENDER_FAIL;
     }
 
-    return MENDER_OK;
+#ifdef CONFIG_MENDER_STORAGE_DEPLOYMENT_DATA_CRC
+    mender_free(buf);
+#endif /* CONFIG_MENDER_STORAGE_DEPLOYMENT_DATA_CRC */
+
+    return ret;
 }
 
 mender_err_t

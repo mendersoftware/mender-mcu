@@ -504,7 +504,6 @@ mender_http_artifact_download(const char *uri, mender_artifact_download_data_t *
     const bool          use_ranges = IS_ENABLED(CONFIG_MENDER_ARTIFACT_DOWNLOAD_RANGES);
 
     /* Headers to be added to the request */
-    char *host_header  = NULL;
     char *range_header = NULL;
 
     /* Retrieve host, port and url */
@@ -542,13 +541,6 @@ mender_http_artifact_download(const char *uri, mender_artifact_download_data_t *
             goto END;
         }
         request.recv_buf_len = mender_http_recv_buf_length;
-
-        host_header = header_alloc_and_add(header_fields, header_fields_size, "Host: %s\r\n", host);
-        if (NULL == host_header) {
-            mender_log_error("Unable to add 'Host' header");
-            mender_free(request.recv_buf);
-            goto END;
-        }
 
         if (MENDER_FAIL == header_add(header_fields, header_fields_size, MENDER_HEADER_HTTP_USER_AGENT)) {
             mender_log_error("Unable to add 'User-Agent' header");
@@ -628,7 +620,6 @@ mender_http_artifact_download(const char *uri, mender_artifact_download_data_t *
         *status             = request.internal.response.http_status_code;
         body_bytes_received = request.internal.response.processed;
 
-        FREE_AND_NULL(host_header);
         FREE_AND_NULL(range_header);
         mender_free(request.recv_buf);
 
@@ -677,7 +668,6 @@ END:
     mender_free(host);
     mender_free(port);
     mender_free(url);
-    mender_free(host_header);
     mender_free(range_header);
 
     /* Return MENDER_RETRY_ERROR if ret is MENDER_FAIL, otherwise return ret */

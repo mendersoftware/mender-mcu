@@ -196,16 +196,19 @@ mender_net_connect(const char *host, const char *port) {
 #ifdef CONFIG_NET_SOCKETS_SOCKOPT_TLS
 
     /* Set TLS_SEC_TAG_LIST option */
+    static const sec_tag_t sec_tag[] = {
+        CONFIG_MENDER_NET_CA_CERTIFICATE_TAG_PRIMARY,
 #ifdef CONFIG_MENDER_NET_CA_CERTIFICATE_TAG_SECONDARY_ENABLED
-    sec_tag_t sec_tag[2] = {
-        CONFIG_MENDER_NET_CA_CERTIFICATE_TAG_PRIMARY,
         CONFIG_MENDER_NET_CA_CERTIFICATE_TAG_SECONDARY,
+#endif /* CONFIG_MENDER_NET_CA_CERTIFICATE_TAG_SECONDARY_ENABLED */
+#ifdef CONFIG_MENDER_SERVER_DORMANT_CERTIFICATES
+        CONFIG_MENDER_NET_CA_CERTIFICATE_TAG_DORMANT_A,
+        CONFIG_MENDER_NET_CA_CERTIFICATE_TAG_DORMANT_B,
+#endif /* CONFIG_MENDER_SERVER_DORMANT_CERTIFICATES */
     };
-#else
-    sec_tag_t sec_tag[1] = {
-        CONFIG_MENDER_NET_CA_CERTIFICATE_TAG_PRIMARY,
-    };
-#endif
+    /* Zephyr rejects the whole list at runtime if it is longer than this */
+    BUILD_ASSERT(ARRAY_SIZE(sec_tag) <= CONFIG_NET_SOCKETS_TLS_MAX_CREDENTIALS,
+                 "Too many CA certificate tags, increase CONFIG_NET_SOCKETS_TLS_MAX_CREDENTIALS (and CONFIG_TLS_MAX_CREDENTIALS_NUMBER)");
 
     if ((result = zsock_setsockopt(sock, SOL_TLS, TLS_SEC_TAG_LIST, sec_tag, sizeof(sec_tag))) < 0) {
         mender_log_error("Unable to set TLS_SEC_TAG_LIST option, result = %d, error: %s", result, strerror(errno));

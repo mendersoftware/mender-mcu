@@ -88,14 +88,30 @@ if MENDER_MCU_CLIENT
         endif
 
         config MENDER_SERVER_DORMANT_CERTIFICATES
-            bool "Enable dormant certificate for potential server recovery"
-            default y
+            # For on-premise servers, this is controlled by MENDER_SERVER_DORMANT_CERTIFICATES_ON_PREM.
+            # A conditional default on a single option would not be re-evaluated when the server is changed.
+            bool "Enable dormant certificate for potential server recovery" if !MENDER_SERVER_HOST_ON_PREM
+            default y if !MENDER_SERVER_HOST_ON_PREM
+            default y if MENDER_SERVER_DORMANT_CERTIFICATES_ON_PREM
+            # Dormant certificate B (ISRG Root X2) is a P-384 certificate. If it cannot be parsed,
+            # Zephyr rejects the whole list of CA certificates and all TLS connections fail.
+            select PSA_WANT_ECC_SECP_R1_384
+            select PSA_WANT_ALG_SHA_384
+            # Without it, P-384 signature verification is so slow that the TLS handshake times out
+            select MBEDTLS_ECP_NIST_OPTIM
             help
                 Enable this option to install a dormant Let's Encrypt certificate on the device
                 for potential server recovery scenarios. This certificate can be used to generate
                 a new certificate in case the root certificate for the Mender server is revoked.
                 It is strongly recommended to keep this option enabled to ensure server communication
                 resilience in critical situations.
+
+        config MENDER_SERVER_DORMANT_CERTIFICATES_ON_PREM
+            bool "Enable dormant certificate for on-premise servers"
+            depends on MENDER_SERVER_HOST_ON_PREM
+            help
+                Also trust the dormant Let's Encrypt root certificates when using an on-premise server.
+                Disabled by default, since on-premise servers may use a private CA.
 
         config MENDER_SERVER_TENANT_TOKEN
             string "Mender server Tenant Token"
@@ -572,7 +588,7 @@ if MENDER_MCU_CLIENT
                 bool "Enable MENDER_NET_CA_CERTIFICATE_TAG_TERTIARY"
                 default n
                 help
-                    Enables the tertiary CA tag. If this option is enabled, the user must add the three certificates with tls_credential_add
+                    Enables the tertiary CA tag. If this option is enabled, the user must also add the tertiary certificate with tls_credential_add
 
             config MENDER_NET_TLS_PEER_VERIFY
                 int "TLS_PEER_VERIFY option"

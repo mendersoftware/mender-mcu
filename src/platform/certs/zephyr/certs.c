@@ -19,10 +19,17 @@
 
 #include <stddef.h> /* size_t */
 #include <zephyr/net/tls_credentials.h>
+#include <zephyr/toolchain.h> /* BUILD_ASSERT */
 
 #include "certs.h"
 #include "log.h"
 #include <errno.h>
+
+#ifdef CONFIG_MBEDTLS_ENABLE_HEAP
+/* The dormant certificates are parsed for every TLS connection. If the heap is too small,
+ * the certificate verification fails and the device can lose access to the server. */
+BUILD_ASSERT(CONFIG_MBEDTLS_HEAP_SIZE >= 49152, "CONFIG_MENDER_SERVER_DORMANT_CERTIFICATES requires CONFIG_MBEDTLS_HEAP_SIZE to be at least 49152");
+#endif /* CONFIG_MBEDTLS_ENABLE_HEAP */
 
 static const unsigned char dormant_certificate_a[] = {
 #include "dormant_a.cer.inc"

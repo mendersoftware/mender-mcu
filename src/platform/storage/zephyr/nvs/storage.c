@@ -318,23 +318,29 @@ nvs_area_wipe_and_mount(struct nvs_fs *fs, int part_id, const char *reason) {
 }
 
 #ifdef CONFIG_MENDER_STORAGE_DEPLOYMENT_DATA_CRC
-static mender_err_t
-crc_add(char **data, size_t *data_len) {
+/**
+ * @brief Create a copy of data with its CRC32 appended
+ * @param data Data to compute the CRC of
+ * @param data_len Length of data
+ * @param out_len Length of the returned buffer (data_len + CRC size)
+ * @return Newly allocated buffer owned by the caller, NULL on allocation failure
+ */
+static uint8_t *
+crc_add(const uint8_t *data, size_t data_len, size_t *out_len) {
 
     assert(NULL != data);
-    assert(NULL != data_len);
+    assert(NULL != out_len);
 
-    uint32_t crc = crc32_ieee(*data, *data_len);
-    char    *tmp = mender_realloc(*data, *data_len + sizeof(crc));
-    if (NULL == tmp) {
-        mender_log_error("Unable to allocate memory for deployment data");
-        return MENDER_FAIL;
+    uint32_t crc = crc32_ieee(data, data_len);
+    uint8_t *buf = mender_malloc(data_len + sizeof(crc));
+    if (NULL == buf) {
+        return NULL;
     }
-    memcpy(tmp + *data_len, &crc, sizeof(crc));
-    *data_len += sizeof(crc);
-    *data = tmp;
+    memcpy(buf, data, data_len);
+    memcpy(buf + data_len, &crc, sizeof(crc));
+    *out_len = data_len + sizeof(crc);
 
-    return MENDER_OK;
+    return buf;
 }
 
 static mender_err_t
@@ -759,25 +765,34 @@ mender_storage_delete_authentication_keys(void) {
 }
 
 mender_err_t
-mender_storage_set_deployment_data(char *deployment_data) {
+mender_storage_set_deployment_data(const char *deployment_data) {
 
     assert(NULL != deployment_data);
 
-    size_t data_len = strlen(deployment_data) + 1;
+    size_t      data_len = strlen(deployment_data) + 1;
+    const void *to_write = deployment_data;
 
 #ifdef CONFIG_MENDER_STORAGE_DEPLOYMENT_DATA_CRC
-    if (MENDER_OK != crc_add(&deployment_data, &data_len)) {
+    uint8_t *buf = crc_add((const uint8_t *)deployment_data, data_len, &data_len);
+    if (NULL == buf) {
+        mender_log_error("Unable to allocate memory for deployment data");
         return MENDER_FAIL;
     }
+    to_write = buf;
 #endif /* CONFIG_MENDER_STORAGE_DEPLOYMENT_DATA_CRC */
 
     /* Write deployment data  */
-    if (nvs_write(&mender_storage_nvs_handle, MENDER_STORAGE_NVS_DEPLOYMENT_DATA, deployment_data, data_len) < 0) {
+    mender_err_t ret = MENDER_OK;
+    if (nvs_write(&mender_storage_nvs_handle, MENDER_STORAGE_NVS_DEPLOYMENT_DATA, to_write, data_len) < 0) {
         mender_log_error("Unable to write deployment data");
-        return MENDER_FAIL;
+        ret = MENDER_FAIL;
     }
 
-    return MENDER_OK;
+#ifdef CONFIG_MENDER_STORAGE_DEPLOYMENT_DATA_CRC
+    mender_free(buf);
+#endif /* CONFIG_MENDER_STORAGE_DEPLOYMENT_DATA_CRC */
+
+    return ret;
 }
 
 mender_err_t

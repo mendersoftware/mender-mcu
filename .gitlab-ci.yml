@@ -11,6 +11,9 @@ include:
   - component: gitlab.com/Northern.tech/Mender/mendertesting/release-candidate@master
     inputs:
       github_repo: mendersoftware/mender-mcu
+  - component: gitlab.com/Northern.tech/Mender/mendertesting/release-mender-docs@master
+    inputs:
+      component: mender-mcu
   - component: gitlab.com/Northern.tech/Mender/mendertesting/release-docs-changelog@master
     inputs:
       remote_changelog_file: "80.mender-mcu/docs.md"
